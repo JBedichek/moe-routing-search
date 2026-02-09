@@ -155,8 +155,8 @@ class MoELayer(nn.Module):
 class TransformerBlock(nn.Module):
     """Standard transformer block with optional MoE FFN."""
     def __init__(
-        self, 
-        config: MoETransformerConfig, 
+        self,
+        config: MoETransformerConfig,
         use_moe: bool = False,
         router: Optional[CompiledRouter] = None,
     ):
@@ -166,7 +166,7 @@ class TransformerBlock(nn.Module):
             config.d_model, config.n_heads, dropout=config.dropout, batch_first=True
         )
         self.ln2 = nn.LayerNorm(config.d_model)
-        
+
         if use_moe:
             assert router is not None, "MoE layer requires a router"
             self.ffn = MoELayer(config, router)
@@ -179,13 +179,25 @@ class TransformerBlock(nn.Module):
                 nn.Dropout(config.dropout),
             )
             self.is_moe = False
-        
+
         self.dropout = nn.Dropout(config.dropout)
-    
+        self._causal_mask_cache = {}
+
+    def _get_causal_mask(self, seq_len: int, device: torch.device) -> torch.Tensor:
+        """Get or create causal attention mask for the given sequence length."""
+        if seq_len not in self._causal_mask_cache:
+            # Create causal mask: upper triangular matrix of -inf, zeros on diagonal and below
+            mask = torch.triu(torch.ones(seq_len, seq_len, device=device), diagonal=1)
+            mask = mask.masked_fill(mask == 1, float('-inf'))
+            self._causal_mask_cache[seq_len] = mask
+        return self._causal_mask_cache[seq_len].to(device)
+
     def forward(self, x: torch.Tensor, attn_mask: Optional[torch.Tensor] = None) -> torch.Tensor:
         # Self-attention with pre-norm
         h = self.ln1(x)
-        attn_out, _ = self.attn(h, h, h, attn_mask=attn_mask, is_causal=True)
+        seq_len = h.size(1)
+        causal_mask = self._get_causal_mask(seq_len, h.device)
+        attn_out, _ = self.attn(h, h, h, attn_mask=causal_mask, need_weights=False)
         x = x + self.dropout(attn_out)
         
         # FFN (standard or MoE) with pre-norm

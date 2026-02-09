@@ -3,7 +3,7 @@
         "n_candidates": 20,
         "batch_size": 5,
         "include_baselines": true,
-        "ranking_metric": "best_loss",
+        "ranking_metric": "test_loss",
         "output_dir": "search_results"
     },
     "generator": {
@@ -19,7 +19,7 @@
     "evaluation": {
         "n_steps": 5000,
         "batch_size": 32,
-        "seq_len": 512,
+        "seq_len": 1024,
         "lr": 3e-4,
         "weight_decay": 0.1,
         "warmup_steps": 200,
@@ -29,12 +29,13 @@
         "log_every": 100,
         "dataset_name": "wikitext",
         "dataset_config": "wikitext-103-v1",
+        "data_dir": "data",
         "use_wandb": false,
         "wandb_project": "moe-routing-search"
     },
     "model": {
         "vocab_size": 50257,
-        "max_seq_len": 512,
+        "max_seq_len": 1024,
         "d_model": 384,
         "n_heads": 6,
         "n_layers": 6,

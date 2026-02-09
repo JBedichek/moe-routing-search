@@ -99,6 +99,7 @@ def build_configs(args) -> SearchConfig:
         log_every=eval_cfg.get("log_every", 100),
         dataset_name=eval_cfg.get("dataset_name", "wikitext"),
         dataset_config=eval_cfg.get("dataset_config", "wikitext-103-v1"),
+        data_dir=eval_cfg.get("data_dir", "data"),
         use_wandb=eval_cfg.get("use_wandb", False),
         wandb_project=eval_cfg.get("wandb_project", "moe-routing-search"),
         log_dir=str(Path(search_cfg.get("output_dir", "search_results")) / "logs"),
@@ -131,11 +132,11 @@ def build_configs(args) -> SearchConfig:
 def main():
     parser = argparse.ArgumentParser(description="MoE Routing Function Search")
     parser.add_argument("--config", type=str, default=None, help="Path to config JSON")
-    parser.add_argument("--n-candidates", type=int, default=None, help="Number of candidates to evaluate")
-    parser.add_argument("--n-steps", type=int, default=None, help="Training steps per candidate")
-    parser.add_argument("--batch-size", type=int, default=None, help="Training batch size")
+    parser.add_argument("--n-candidates", type=int, default=10, help="Number of candidates to evaluate")
+    parser.add_argument("--n-steps", type=int, default=600, help="Training steps per candidate")
+    parser.add_argument("--batch-size", type=int, default=24, help="Training batch size")
     parser.add_argument("--dataset", type=str, default=None, help="Dataset name")
-    parser.add_argument("--output-dir", type=str, default=None, help="Output directory")
+    parser.add_argument("--output-dir", type=str, default="output", help="Output directory")
     parser.add_argument("--seed", type=int, default=None, help="Random seed")
     parser.add_argument("--wandb", action="store_true", help="Enable wandb logging")
     parser.add_argument("--debug", action="store_true", help="Debug logging level")
@@ -151,9 +152,10 @@ def main():
     print(f"\nTop 5 routing functions:")
     for r in results[:5]:
         fp = r.metrics.get("routing_fingerprint", "???")
-        loss = r.metrics.get("best_loss", float("inf"))
+        test_loss = r.metrics.get("test_loss", float("inf"))
+        test_ppl = r.metrics.get("test_perplexity", float("inf"))
         tag = " (baseline)" if r.is_baseline else ""
-        print(f"  #{r.rank} [{fp}]{tag}: best_loss={loss:.4f}")
+        print(f"  #{r.rank} [{fp}]{tag}: test_loss={test_loss:.4f} test_ppl={test_ppl:.2f}")
         desc = r.metrics.get("routing_description", "")
         for line in desc.split("\n"):
             print(f"      {line}")

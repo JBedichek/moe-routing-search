@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
 from dataclasses import dataclass, field, asdict
+from tqdm import tqdm
 
 from routing_dsl.generator import RoutingFunctionGenerator, GeneratorConfig
 from routing_dsl.graph import RoutingGraph
@@ -35,7 +36,7 @@ class SearchConfig:
     generator_config: GeneratorConfig = field(default_factory=GeneratorConfig)
     eval_config: EvalConfig = field(default_factory=EvalConfig)
     output_dir: str = "search_results"
-    ranking_metric: str = "best_loss"  # metric to rank candidates by
+    ranking_metric: str = "test_loss"  # metric to rank candidates by
 
 
 @dataclass
@@ -79,23 +80,34 @@ class RoutingSearch:
         # Phase 2: Generate and evaluate candidates
         n_remaining = self.config.n_candidates - len(self.results)
         n_batches = (n_remaining + self.config.batch_size - 1) // self.config.batch_size
-        
+
+        # Create overall progress bar for all candidates
+        candidate_pbar = tqdm(
+            total=n_remaining,
+            desc="Evaluating candidates",
+            ncols=100,
+            initial=0,
+        )
+
         for batch_idx in range(n_batches):
             n_in_batch = min(self.config.batch_size, n_remaining - batch_idx * self.config.batch_size)
             if n_in_batch <= 0:
                 break
-            
+
             logger.info(f"\n--- Batch {batch_idx + 1}/{n_batches} ({n_in_batch} candidates) ---")
-            
+
             # Generate candidates
             candidates = self.generator.generate_batch(n_in_batch, deduplicate=True)
-            
+
             # Evaluate each
             for i, graph in enumerate(candidates):
                 global_idx = len(self.results) + 1
+                candidate_pbar.set_description(
+                    f"Candidate {global_idx}/{self.config.n_candidates} [{graph.fingerprint()[:8]}]"
+                )
                 logger.info(f"\nEvaluating candidate {global_idx}/{self.config.n_candidates}")
                 logger.info(graph.describe())
-                
+
                 try:
                     metrics = self.evaluator.evaluate(graph)
                     result = SearchResult(
@@ -104,13 +116,23 @@ class RoutingSearch:
                         is_baseline=False,
                     )
                     self.results.append(result)
-                    
+
                     # Save individual result
                     self._save_result(result, graph.fingerprint())
-                    
+
+                    # Update progress bar with test loss
+                    candidate_pbar.set_postfix({
+                        "test_loss": f"{metrics.test_loss:.4f}",
+                        "test_ppl": f"{metrics.test_perplexity:.2f}",
+                    })
+                    candidate_pbar.update(1)
+
                 except Exception as e:
                     logger.error(f"Failed to evaluate candidate: {e}")
+                    candidate_pbar.update(1)
                     continue
+
+        candidate_pbar.close()
         
         # Phase 3: Rank results
         self._rank_results()
@@ -131,11 +153,13 @@ class RoutingSearch:
             ("standard_softmax", RoutingFunctionGenerator.standard_router()),
             ("standard_topk", RoutingFunctionGenerator.standard_topk_router(k=2)),
         ]
-        
-        for name, graph in baselines:
+
+        pbar = tqdm(baselines, desc="Evaluating baselines", ncols=100)
+        for name, graph in pbar:
+            pbar.set_description(f"Baseline: {name}")
             logger.info(f"\nEvaluating baseline: {name}")
             logger.info(graph.describe())
-            
+
             try:
                 metrics = self.evaluator.evaluate(graph)
                 result = SearchResult(
@@ -151,9 +175,9 @@ class RoutingSearch:
     def _rank_results(self):
         """Rank all results by the configured metric."""
         metric_key = self.config.ranking_metric
-        
+
         # Sort by metric (lower is better for loss-based metrics)
-        lower_is_better = metric_key in ["best_loss", "final_loss", "expert_load_std"]
+        lower_is_better = metric_key in ["best_loss", "final_loss", "test_loss", "test_perplexity", "expert_load_std"]
         
         sorted_results = sorted(
             self.results,
@@ -184,8 +208,10 @@ class RoutingSearch:
                 "rank": r.rank,
                 "fingerprint": r.metrics.get("routing_fingerprint", "unknown"),
                 "is_baseline": r.is_baseline,
+                "test_loss": r.metrics.get("test_loss"),
+                "test_perplexity": r.metrics.get("test_perplexity"),
                 "best_loss": r.metrics.get("best_loss"),
-                "final_loss": r.metrics.get("final_loss"),
+                "final_train_loss": r.metrics.get("final_loss"),
                 "expert_entropy": r.metrics.get("expert_utilization_entropy"),
                 "router_params": r.metrics.get("router_param_count"),
                 "description": r.metrics.get("routing_description", ""),
@@ -205,14 +231,16 @@ class RoutingSearch:
         for r in self.results[:top_k]:
             baseline_tag = " [BASELINE]" if r.is_baseline else ""
             fp = r.metrics.get("routing_fingerprint", "???")
+            test_loss = r.metrics.get("test_loss", float("inf"))
+            test_ppl = r.metrics.get("test_perplexity", float("inf"))
             best = r.metrics.get("best_loss", float("inf"))
-            final = r.metrics.get("final_loss", float("inf"))
             entropy = r.metrics.get("expert_utilization_entropy", 0)
             params = r.metrics.get("router_param_count", 0)
-            
+
             logger.info(
                 f"  #{r.rank:2d} {fp}{baseline_tag}: "
-                f"best={best:.4f} final={final:.4f} "
+                f"test_loss={test_loss:.4f} test_ppl={test_ppl:.2f} "
+                f"best_train={best:.4f} "
                 f"entropy={entropy:.3f} params={params:,}"
             )
         
